@@ -373,7 +373,7 @@ body.todos .marquee{display:none}
 
   <section class="board" id="boardPanel">
     <div class="board-head"><h3>Tablero de números cantados</h3><button id="boardClose">Cerrar</button></div>
-    <p class="hint">Toca cualquier número para cantarlo o quitarlo. Los que tienen borde azul están en los cartones de la persona seleccionada.</p>
+    <p class="hint">Toca cualquier número para cantarlo o quitarlo. Los que tienen borde azul están en los cartones que estás viendo.</p>
     <div class="board-wrap"><div class="board-inner" id="board"></div></div>
   </section>
 
@@ -539,14 +539,13 @@ LETTERS.forEach((L,i)=>{
 });
 
 // ===== Lógica =====
-const isMarked = (cardId,idx,n) => n===0 || called.includes(n) || marksOf(cardId).includes(idx);
+const isMarked = (cardId,idx,n) => n===0 || called.includes(n);
 
+// Tocar una casilla canta ese número: se marca en TODOS los cartones que lo tengan.
+// Tocarla otra vez lo quita de todos.
 function toggleCell(cardId,idx,n){
   if(n===0) return;
-  if(called.includes(n)){ uncall(n); return; }
-  const m=marksOf(cardId); const p=m.indexOf(idx);
-  if(p>=0) m.splice(p,1); else { m.push(idx); sparkle(); }
-  render(); save();
+  if(called.includes(n)) uncall(n); else callNumber(n);
 }
 
 function callNumber(n){
