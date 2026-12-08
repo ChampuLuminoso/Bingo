@@ -231,7 +231,8 @@ main{
 /* tamaño de casilla calculado para que los 2 cartones quepan a lo alto y a lo ancho */
 .cards{
   --cell:60px;
-  flex:1;min-height:0;margin:0;display:flex;gap:18px;justify-content:center;align-items:center;
+  flex:1;min-height:0;margin:0;display:grid;gap:14px;grid-auto-rows:max-content;
+  justify-content:safe center;align-content:safe center;justify-items:center;overflow:auto;
 }
 .card{padding:10px;border-radius:18px}
 .card-head{margin-bottom:6px}
@@ -253,7 +254,6 @@ main{
 .board-wrap{background:#1c0630;border:3px solid var(--gold);border-radius:16px;padding:12px}
 
 /* celular vertical: cartones uno encima del otro */
-.cards.stack{flex-direction:column;gap:8px}
 .cell{padding:0}
 .letter-h{line-height:1.3}
 @media (orientation:portrait){
@@ -316,6 +316,18 @@ main{
   .players .lbl{font-size:.7rem}
   .players .pl{padding:5px 10px;font-size:.72rem}
 }
+.card-head h2 .who{
+  display:inline-block;padding:0 .45em;border-radius:999px;background:var(--pc);color:#1c0630;
+  font-size:.85em;vertical-align:.08em;margin-right:.15em;
+}
+.card{border-color:var(--pc,var(--gold))}
+.count .short{display:none}
+.cards.compact .count .long{display:none}
+.cards.compact .count .short{display:inline}
+.card{overflow:clip;min-height:max-content}   /* evita barras de scroll por la animación de las fichas */
+body.todos .marquee{display:none}
+.players .pl.all{border-style:dashed}
+.players .pl.all.on{border-style:solid}
 </style>
 </head>
 <body>
@@ -425,7 +437,9 @@ const PLAYERS = [
   ]},
   // Para agregar a alguien más: copia uno de los bloques de arriba y cambia nombre, id y filas.
 ];
-const ALL_CARDS = PLAYERS.flatMap(p=>p.cards.map(c=>({...c, owner:p.name})));
+const PLAYER_COLORS = ['#29f0ff','#ff3fb4','#7dff6a','#ffb13b','#b58cff'];  // uno por persona, en orden
+PLAYERS.forEach((p,i)=>p.color=PLAYER_COLORS[i%PLAYER_COLORS.length]);
+const ALL_CARDS = PLAYERS.flatMap(p=>p.cards.map(c=>({...c, owner:p.name, color:p.color})));
 const LETTERS = ['B','I','N','G','O'];
 const COLORS = {B:'#1f7bff',I:'#e3173e',N:'#9b2cff',G:'#11b85c',O:'#ff8a00'};
 const letterOf = n => LETTERS[Math.floor((n-1)/15)];
@@ -436,9 +450,9 @@ let called = [];        // números cantados en orden (compartidos por toda la f
 let manual = {};        // marcas manuales extra: {idCartón:[índices de casilla]}
 let announced = {};     // premios ya anunciados
 let figure = 'linea';   // figura seleccionada
-let current = 0;        // persona cuyos cartones se ven en pantalla
+let current = -1;       // persona cuyos cartones se ven en pantalla (-1 = todos)
 const marksOf = id => manual[id] || (manual[id]=[]);
-const curCards = () => PLAYERS[current].cards;
+const curCards = () => current<0 ? ALL_CARDS : PLAYERS[current].cards.map(c=>({...c, owner:PLAYERS[current].name, color:PLAYERS[current].color}));
 
 // Figuras: 5 filas x 5 columnas (X = hay que marcar)
 const FIGURES = {
@@ -471,7 +485,7 @@ function load(){
     if(s){
       called=s.called||[]; manual=s.manual||{}; announced=s.announced||{};
       if(s.figure&&FIGURES[s.figure]) figure=s.figure;
-      if(Number.isInteger(s.current)&&PLAYERS[s.current]) current=s.current;
+      if(s.current===-1 || (Number.isInteger(s.current)&&PLAYERS[s.current])) current=s.current;
     }
   }catch(e){}
 }
@@ -479,24 +493,24 @@ function load(){
 // ===== Selector de persona =====
 const playersEl = document.getElementById('playerTabs');
 function buildPlayers(){
-  playersEl.innerHTML = PLAYERS.map((p,i)=>
-    `<button class="pl${i===current?' on':''}" data-i="${i}" aria-pressed="${i===current}">${p.name}</button>`).join('');
+  const btn=(i,label,extra='')=>`<button class="pl${extra}${i===current?' on':''}" data-i="${i}" aria-pressed="${i===current}">${label}</button>`;
+  playersEl.innerHTML = btn(-1,'Todos',' all') + PLAYERS.map((p,i)=>btn(i,p.name)).join('');
 }
 playersEl.addEventListener('click',e=>{
   const b=e.target.closest('.pl'); if(!b) return;
   current=+b.dataset.i; buildPlayers(); buildCards(); render(); fit(); save();
-  document.getElementById('msg').textContent=`Viendo los cartones de ${PLAYERS[current].name}.`;
+  document.getElementById('msg').textContent = current<0 ? 'Viendo los cartones de todos.' : `Viendo los cartones de ${PLAYERS[current].name}.`;
 });
 
 // ===== Construir cartones de la persona seleccionada =====
 const cardsEl = document.getElementById('cards');
 function buildCards(){
   cardsEl.innerHTML='';
-  const p=PLAYERS[current];
-  p.cards.forEach(card=>{
+  document.body.classList.toggle('todos', current<0);
+  curCards().forEach(card=>{
     const el = document.createElement('article');
-    el.className='card'; el.id='card'+card.id;
-    el.innerHTML = `<div class="card-head"><h2>${p.name} · #${card.id}</h2><span class="count" id="count${card.id}"></span></div>`;
+    el.className='card'; el.id='card'+card.id; el.style.setProperty('--pc',card.color);
+    el.innerHTML = `<div class="card-head"><h2><span class="who">${card.owner}</span> #${card.id}</h2><span class="count" id="count${card.id}"></span></div>`;
     const g = document.createElement('div'); g.className='grid';
     LETTERS.forEach(L=>{ const h=document.createElement('div'); h.className='letter-h l'+L; h.textContent=L; g.appendChild(h); });
     card.rows.forEach((row,r)=>row.forEach((n,c)=>{
@@ -592,7 +606,7 @@ function render(){
       cells.forEach(el=>el.classList.add(set.has(+el.dataset.idx)?'target':'dim'));
       const missing=fc.filter(i=>!marks[i]).length;
       if(cnt){
-        cnt.textContent = missing===0 ? '¡FIGURA COMPLETA!' : (missing===1 ? '¡Te falta 1!' : `Faltan ${missing}`);
+        cnt.innerHTML = missing===0 ? '<span class="long">¡FIGURA COMPLETA!</span><span class="short">¡LISTA!</span>' : (missing===1 ? '<span class="long">¡Te falta 1!</span><span class="short">¡Falta 1!</span>' : `Faltan ${missing}`);
         cnt.classList.toggle('hot', missing<=1);
       }
       if(cardEl) cardEl.classList.toggle('winner', missing===0);
@@ -603,7 +617,7 @@ function render(){
       return;
     }
 
-    if(cnt){ cnt.textContent=`${marks.filter(Boolean).length-1} de 24 marcados`; cnt.classList.remove('hot'); }
+    if(cnt){ const t=marks.filter(Boolean).length-1; cnt.innerHTML=`<span class="long">${t} de 24 marcados</span><span class="short">${t}/24</span>`; cnt.classList.remove('hot'); }
     const done=lines().filter(l=>l.cells.every(i=>marks[i]));
     done.forEach(l=>l.cells.forEach(i=>cells[i] && cells[i].classList.add('win-line')));
     const full=marks.every(Boolean);
@@ -626,7 +640,7 @@ function render(){
     b.classList.toggle('called',called.includes(n)); b.classList.toggle('mine',mine.has(n));
   }
   // punto rojo en la pestaña de quien tiene premio
-  playersEl.querySelectorAll('.pl').forEach(b=>b.classList.toggle('alert', winners.has(PLAYERS[+b.dataset.i].name)));
+  playersEl.querySelectorAll('.pl').forEach(b=>{ const i=+b.dataset.i; b.classList.toggle('alert', i<0 ? winners.size>0 : winners.has(PLAYERS[i].name)); });
   // historial
   document.getElementById('history').innerHTML = called.slice(0,20).map(n=>`<span>${letterOf(n)}${n}</span>`).join('');
 }
@@ -721,12 +735,17 @@ function celebrate(title,text){
 function fit(){
   const area=document.getElementById('cards');
   const W=area.clientWidth, H=area.clientHeight;
-  const side=Math.min((H-90)/5.7, ((W-18)/2-54)/5);
-  const stack=Math.min(((H-8)/2-90)/5.7, (W-54)/5);
-  const useStack = stack>side;
-  area.classList.toggle('stack',useStack);
-  const c=Math.max(24,Math.floor(useStack?stack:side));
-  area.style.setProperty('--cell',Math.min(c,130)+'px');
+  const n=area.children.length||1, gap=14;
+  let best={c:0,cols:1};
+  for(let rows=1;rows<=n;rows++){
+    const cols=Math.ceil(n/rows);
+    const c=Math.min(((H-(rows-1)*gap)/rows-90)/5.7, ((W-(cols-1)*gap)/cols-54)/5);
+    if(c>best.c) best={c,cols};
+  }
+  const c=Math.min(130,Math.max(24,Math.floor(best.c)));
+  area.style.gridTemplateColumns=`repeat(${best.cols},auto)`;
+  area.style.setProperty('--cell',c+'px');
+  area.classList.toggle('compact',c<48);
 }
 addEventListener('resize',fit);
 
