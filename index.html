@@ -326,6 +326,10 @@ main{
 .cards.compact .count .short{display:inline}
 .card{overflow:clip;min-height:max-content}   /* evita barras de scroll por la animación de las fichas */
 body.todos .marquee{display:none}
+.live{display:inline-flex;align-items:center;gap:6px;font-size:.75rem;font-weight:700;white-space:nowrap;color:#ffe9a8}
+.live i{width:10px;height:10px;border-radius:50%;background:#ffb13b}
+.live.on i{background:#3dff7a;box-shadow:0 0 8px #3dff7a;animation:hot .9s ease-in-out infinite alternate}
+.live.off i{background:var(--ruby)}
 .players .pl.all{border-style:dashed}
 .players .pl.all.on{border-style:solid}
 </style>
@@ -360,6 +364,7 @@ body.todos .marquee{display:none}
   <section class="players" aria-label="Persona">
     <span class="lbl">Cartones de</span>
     <div class="tabs" id="playerTabs"></div>
+    <span class="live wait" id="live" title=""><i></i>Conectando…</span>
   </section>
 
   <section class="figure-box" aria-label="Figura a jugar">
@@ -447,11 +452,9 @@ const numsOf = cards => new Set(cards.flatMap(c=>c.rows.flat()).filter(Boolean))
 
 // ===== Estado =====
 let called = [];        // números cantados en orden (compartidos por toda la familia)
-let manual = {};        // marcas manuales extra: {idCartón:[índices de casilla]}
 let announced = {};     // premios ya anunciados
 let figure = 'linea';   // figura seleccionada
 let current = -1;       // persona cuyos cartones se ven en pantalla (-1 = todos)
-const marksOf = id => manual[id] || (manual[id]=[]);
 const curCards = () => current<0 ? ALL_CARDS : PLAYERS[current].cards.map(c=>({...c, owner:PLAYERS[current].name, color:PLAYERS[current].color}));
 
 // Figuras: 5 filas x 5 columnas (X = hay que marcar)
@@ -477,13 +480,13 @@ const FIGURES = {
 const figCells = k => (FIGURES[k].rows||[]).join('').split('').map((c,i)=>c==='X'?i:-1).filter(i=>i>=0);
 const KEY = 'bingo-familia-v2', OLD_KEY = 'bingo-familia';
 
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify({called,manual,announced,figure,current})); }catch(e){} }
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify({called,announced,figure,current})); }catch(e){} }
 function load(){
   try{
     // si no hay partida guardada en esta versión, intenta recuperar la anterior
     const s = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem(OLD_KEY));
     if(s){
-      called=s.called||[]; manual=s.manual||{}; announced=s.announced||{};
+      called=s.called||[]; announced=s.announced||{};
       if(s.figure&&FIGURES[s.figure]) figure=s.figure;
       if(s.current===-1 || (Number.isInteger(s.current)&&PLAYERS[s.current])) current=s.current;
     }
@@ -548,31 +551,148 @@ function toggleCell(cardId,idx,n){
   if(called.includes(n)) uncall(n); else callNumber(n);
 }
 
-function callNumber(n){
-  const msg=document.getElementById('msg');
-  if(!Number.isInteger(n)||n<1||n>75){ msg.textContent='Escribe un número entre 1 y 75.'; return; }
-  if(called.includes(n)){ msg.textContent=`El ${letterOf(n)} ${n} ya había salido.`; return; }
-  called.unshift(n);
-  const L=letterOf(n);
+// ===== Acciones del juego =====
+// Toda acción (cantar, quitar, figura, nueva partida) es una "operación" que se aplica aquí
+// y se envía a los demás navegadores para que la apliquen también.
+const ownersText = n => {
+  const owners = PLAYERS.map(p=>({name:p.name, ids:p.cards.filter(c=>c.rows.flat().includes(n)).map(c=>'#'+c.id)}))
+                        .filter(o=>o.ids.length);
+  return owners.length ? `Está en: ${owners.map(o=>`${o.name} ${o.ids.join(' y ')}`).join(' · ')} 🎉` : 'No está en ningún cartón.';
+};
+function showBall(pop){
   const ball=document.getElementById('ball');
+  if(!called.length){
+    ball.style.removeProperty('--ball');
+    document.getElementById('ballLetter').textContent='¡YA!'; document.getElementById('ballNum').textContent='?';
+    return;
+  }
+  const n=called[0], L=letterOf(n);
   ball.style.setProperty('--ball',COLORS[L]);
   document.getElementById('ballLetter').textContent=L;
   document.getElementById('ballNum').textContent=n;
-  ball.classList.remove('pop'); void ball.offsetWidth; ball.classList.add('pop');
-  // quién lo tiene, en toda la familia
-  const owners = PLAYERS.map(p=>({name:p.name, ids:p.cards.filter(c=>c.rows.flat().includes(n)).map(c=>'#'+c.id)}))
-                        .filter(o=>o.ids.length);
-  msg.textContent = owners.length
-    ? `¡${L} ${n}! Está en: ${owners.map(o=>`${o.name} ${o.ids.join(' y ')}`).join(' · ')} 🎉`
-    : `${L} ${n}: no está en ningún cartón.`;
-  if(owners.length) sparkle();
-  render(); save();
+  if(pop){ ball.classList.remove('pop'); void ball.offsetWidth; ball.classList.add('pop'); }
 }
-function uncall(n){
-  called = called.filter(x=>x!==n);
-  document.getElementById('msg').textContent=`Quitaste el ${letterOf(n)} ${n}.`;
-  render(); save();
+const validNum = n => Number.isInteger(n) && n>=1 && n<=75;
+
+// source: 'local' (lo hice yo), 'remote' (llegó de otro navegador), 'replay' (al cargar)
+function applyOp(op, source){
+  const msg=document.getElementById('msg'), live=source!=='replay';
+  const from = source==='remote' ? '📡 ' : '';
+  if(op.k==='c' && validNum(op.n)){
+    if(called.includes(op.n)) return;
+    called.unshift(op.n);
+    if(live){ showBall(true); msg.textContent=`${from}¡${letterOf(op.n)} ${op.n}! ${ownersText(op.n)}`;
+      if(PLAYERS.some(p=>p.cards.some(c=>c.rows.flat().includes(op.n)))) sparkle(); }
+  } else if(op.k==='u' && validNum(op.n)){
+    if(!called.includes(op.n)) return;
+    called=called.filter(x=>x!==op.n);
+    if(live){ showBall(false); msg.textContent=`${from}Se quitó el ${letterOf(op.n)} ${op.n}.`; }
+  } else if(op.k==='f' && FIGURES[op.f]){
+    figure=op.f;
+    if(live){ figSel.value=figure; drawMini();
+      msg.textContent = from + (figure==='linea' ? 'Modo línea: cualquier fila, columna o diagonal.' : `Jugando: ${FIGURES[figure].name}. Las casillas brillantes son las que necesitas.`); }
+  } else if(op.k==='r'){
+    called=[]; announced={};
+    if(live){ showBall(false); msg.textContent=`${from}Partida nueva. ¡Suerte!`; }
+  } else return;
+  if(live){ render(); save(); }
 }
+
+function callNumber(n){
+  const msg=document.getElementById('msg');
+  if(!validNum(n)){ msg.textContent='Escribe un número entre 1 y 75.'; return; }
+  if(called.includes(n)){ msg.textContent=`El ${letterOf(n)} ${n} ya había salido.`; return; }
+  doOp({k:'c',n});
+}
+function uncall(n){ doOp({k:'u',n}); }
+
+// ===== Sincronización en vivo entre navegadores (servicio gratuito ntfy.sh) =====
+// Todos los que abran el mismo link comparten la "sala". Para jugar otra partida aparte,
+// se puede agregar ?sala=otro-nombre al final del link.
+const params = new URLSearchParams(location.search);
+const SYNC_SERVER = (params.get('servidor') || 'https://ntfy.sh').replace(/\/$/,'');
+const SYNC_TOPIC  = (params.get('sala') || 'bingo-familia-jm-k7q4x2w9v3p8').replace(/[^\w-]/g,'');
+const ME = Math.random().toString(36).slice(2,10);
+const sync = {seen:new Set(), mine:new Set(), outbox:[], sending:false, lastId:null, t0:0, es:null, rt:0};
+
+function setLive(state){
+  const el=document.getElementById('live');
+  el.className='live '+state;
+  el.lastChild.textContent = state==='on' ? 'En vivo' : state==='wait' ? 'Conectando…' : 'Sin conexión';
+  el.title = state==='on' ? 'Conectado: los cambios se ven en todos los navegadores'
+           : state==='wait' ? 'Conectando con los demás navegadores…'
+           : 'Sin conexión: los cambios se guardan aquí y se envían al volver la conexión';
+}
+
+function doOp(op){
+  op.u = ME+'-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  applyOp(op,'local');
+  op.s = called.slice(); op.fg = figure;          // foto del estado, para quien entre después
+  sync.mine.add(op.u); sync.outbox.push(op); flush();
+}
+async function flush(){
+  if(sync.sending) return;
+  sync.sending=true;
+  while(sync.outbox.length){
+    try{
+      const r = await fetch(`${SYNC_SERVER}/${SYNC_TOPIC}`, {method:'POST', body:JSON.stringify(sync.outbox[0])});
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      sync.outbox.shift();
+    }catch(e){
+      setLive('off'); sync.sending=false; setTimeout(flush,5000); return;
+    }
+  }
+  sync.sending=false;
+}
+function parseOp(m){
+  if(!m || m.event!=='message') return null;
+  try{ const op=JSON.parse(m.message); return op && op.k ? op : null; }catch(e){ return null; }
+}
+function onMessage(m){
+  const op=parseOp(m);
+  if(!op || sync.seen.has(m.id)) return;
+  sync.seen.add(m.id); sync.lastId=m.id;
+  if(sync.mine.has(op.u)){ sync.mine.delete(op.u); return; }   // ya lo apliqué al tocarlo
+  applyOp(op,'remote');
+}
+function connect(){
+  if(sync.es) sync.es.close();
+  clearTimeout(sync.rt);
+  setLive('wait');
+  const since = sync.lastId || sync.t0 || 'all';
+  const es = new EventSource(`${SYNC_SERVER}/${SYNC_TOPIC}/sse?since=${encodeURIComponent(since)}`);
+  es.onopen = ()=>{ setLive('on'); flush(); };
+  es.onmessage = e=>{ try{ onMessage(JSON.parse(e.data)); }catch(x){} };
+  es.onerror = ()=>{ es.close(); setLive('off'); sync.rt=setTimeout(connect,5000); };
+  sync.es = es;
+}
+// Al entrar: traer lo que ya se ha jugado (los últimos ~12 h) y luego escuchar en vivo
+async function syncStart(){
+  setLive('wait');
+  sync.t0 = Math.floor(Date.now()/1000);
+  try{
+    const r = await fetch(`${SYNC_SERVER}/${SYNC_TOPIC}/json?poll=1&since=all`);
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const msgs = (await r.text()).split('\n').filter(Boolean)
+      .map(l=>{ try{ return JSON.parse(l); }catch(e){ return null; } })
+      .filter(m=>parseOp(m));
+    if(msgs.length){
+      const first=parseOp(msgs[0]);
+      called = Array.isArray(first.s) ? [...new Set(first.s.filter(validNum))] : [];
+      if(FIGURES[first.fg]) figure=first.fg;
+      msgs.slice(1).forEach(m=>applyOp(parseOp(m),'replay'));
+      msgs.forEach(m=>sync.seen.add(m.id));
+      sync.lastId = msgs[msgs.length-1].id;
+      figSel.value=figure; drawMini(); showBall(false); render(); save();
+      document.getElementById('msg').textContent='Conectado a la partida de la familia.';
+    }
+  }catch(e){ /* sin internet: se sigue jugando con lo guardado en este navegador */ }
+  connect();
+}
+document.addEventListener('visibilitychange',()=>{
+  // los celulares cortan la conexión cuando la pantalla se apaga: reconectar al volver
+  if(!document.hidden && (!sync.es || sync.es.readyState===2)) connect();
+});
 
 function lines(){
   const L=[];
@@ -651,10 +771,7 @@ function drawMini(){
   const rows = FIGURES[figure].rows || FIGURES[figure].guide;
   document.getElementById('mini').innerHTML = rows.join('').split('').map(c=>`<i class="${c==='X'?'on':''}"></i>`).join('');
 }
-figSel.addEventListener('change',()=>{
-  figure=figSel.value; drawMini(); render(); save();
-  document.getElementById('msg').textContent = figure==='linea' ? 'Modo línea: cualquier fila, columna o diagonal.' : `Jugando: ${FIGURES[figure].name}. Las casillas brillantes son las que necesitas.`;
-});
+figSel.addEventListener('change',()=>doOp({k:'f',f:figSel.value}));
 
 // ===== Controles =====
 const input=document.getElementById('numInput');
@@ -663,12 +780,8 @@ document.getElementById('callBtn').addEventListener('click',submit);
 input.addEventListener('keydown',e=>{ if(e.key==='Enter') submit(); });
 document.getElementById('undoBtn').addEventListener('click',()=>{ if(called.length) uncall(called[0]); });
 document.getElementById('resetBtn').addEventListener('click',()=>{
-  if(!confirm('¿Borrar todos los números y empezar una partida nueva?')) return;
-  called=[]; manual={}; announced={};
-  document.getElementById('ballLetter').textContent='¡YA!'; document.getElementById('ballNum').textContent='?';
-  document.getElementById('ball').style.removeProperty('--ball');
-  document.getElementById('msg').textContent='Partida nueva. ¡Suerte!';
-  render(); save();
+  if(!confirm('¿Borrar todos los números y empezar una partida nueva PARA TODOS?')) return;
+  doOp({k:'r'});
 });
 const panel=document.getElementById('boardPanel');
 document.getElementById('boardBtn').addEventListener('click',()=>panel.classList.add('show'));
@@ -752,9 +865,9 @@ addEventListener('resize',fit);
 load();
 buildPlayers(); buildCards();
 figSel.value=figure; drawMini();
-if(called.length){ const n=called[0]; document.getElementById('ball').style.setProperty('--ball',COLORS[letterOf(n)]);
-  document.getElementById('ballLetter').textContent=letterOf(n); document.getElementById('ballNum').textContent=n; }
+showBall(false);
 render();
+syncStart();
 fit(); setTimeout(fit,300);
 if(document.fonts) document.fonts.ready.then(fit);
 </script>
